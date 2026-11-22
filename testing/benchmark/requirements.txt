@@ -1,0 +1,7 @@
+numpy
+pandas
+scipy
+matplotlib
+opencv-python
+mediapipe==0.10.14
+huggingface_hub

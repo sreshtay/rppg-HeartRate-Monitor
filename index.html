@@ -156,7 +156,8 @@
     }
 
     /* ── Plot ── */
-    #plot {
+    #plot,
+    #beats {
       margin-top: 10px;
       border-radius: 10px;
       background: #111;
@@ -284,6 +285,10 @@
         <label>Device (BLE)</label>
         <div class="bpm-num" id="ble-value">—</div>
       </div>
+      <div class="bpm-block">
+        <label>HRV — RMSSD (60s)</label>
+        <div class="bpm-num" id="hrv-value">—</div>
+      </div>
     </div>
 
     <!-- BLE connect -->
@@ -305,12 +310,16 @@
           <span class="leg"><span class="leg-line" style="background:#4cda7e"></span>BLE device</span>
         </div>
         <button id="btn-save-png" style="font-size:0.75rem; padding:4px 10px;">Save chart as PNG</button>
+        <button id="btn-csv" style="font-size:0.75rem; padding:4px 10px;">Record RGB CSV</button>
       </div>
       <canvas id="chart" width="720" height="200"></canvas>
     </div>
 
     <!-- Signal trace -->
     <canvas id="plot" width="720" height="100"></canvas>
+
+    <!-- Beat detection view: filtered signal + detected beats + IBIs -->
+    <canvas id="beats" width="720" height="140"></canvas>
 
     <!-- History table -->
     <div id="history-section">
@@ -340,7 +349,7 @@
       </div>
     </div>
   </div>
-  <script type="module" src="./script.js"></script>
+  <script type="module" src="./src/main.js"></script>
 </body>
 
 </html>

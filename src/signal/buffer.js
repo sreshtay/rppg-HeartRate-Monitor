@@ -1,13 +1,10 @@
-// buffer.js
-// Stores the last N seconds of signal samples (timestamp + value pairs).
-// Converts unevenly-timed camera frames into an evenly-spaced array
-// that the FFT in dsp.js can work with correctly.
-//
+// ring buffer of (time, value) samples that converts unevenly-timed
+// camera frames into an evenly-spaced array via linear interpolation.
 
 export class RingBuffer {
   /**
-   * @param {number} seconds   - How many seconds of history to keep (default 10)
-   * @param {number} targetFps - Resampled output frame rate (default 30)
+   * @param {number} seconds  seconds of history to keep (default 10)
+   * @param {number} targetFps resampled output frame rate (default 30)
    */
   constructor(seconds = 10, targetFps = 30) {
     this.seconds = seconds;
@@ -17,11 +14,8 @@ export class RingBuffer {
   }
 
   /**
-   * Push a new (time, value) sample.
-   * Automatically drops samples older than `this.seconds`.
-   *
-   * @param {number} t - Timestamp in seconds
-   * @param {number} g - Signal value (POS output or green mean)
+   * Push a new (time, value) sample and drop samples older than `seconds`.
+   * t in seconds; g is the signal value.
    */
   push(t, g) {
     this.samples.push({ t, g });
@@ -32,13 +26,8 @@ export class RingBuffer {
   }
 
   /**
-   * Return an evenly-spaced signal array by linear interpolation.
-   *
-   * @returns {{ y: number[], t0: number, dt: number, n: number }}
-   *   y  - Resampled signal values
-   *   t0 - Timestamp of first sample (seconds)
-   *   dt - Time step = 1/targetFps (seconds)
-   *   n  - Number of samples in y
+   * Evenly-spaced signal array by linear interpolation.
+   * Returns { y, t0, dt, n }: values, first-sample time, time step, length.
    */
   values() {
     if (this.samples.length < 2) {
@@ -58,7 +47,6 @@ export class RingBuffer {
     for (let i = 0; i < n; i++) {
       const tg = t0 + i * dt; // target time on the even grid
 
-      // Advance j until samples[j+1] >= tg
       while (j < this.samples.length - 2 && this.samples[j + 1].t < tg) {
         j++;
       }
@@ -81,17 +69,12 @@ export class RingBuffer {
     return { y, t0, dt, n };
   }
 
-  /**
-   * Effective sampling rate based on actual timestamps (Hz).
-   * @returns {number}
-   */
   get fs() {
     if (this.samples.length < 2) return 0;
     const duration = this.samples[this.samples.length - 1].t - this.samples[0].t;
     return duration <= 0 ? 0 : (this.samples.length - 1) / duration;
   }
 
-  /** Raw stored samples (unevenly spaced). */
   getSamples() {
     return this.samples;
   }

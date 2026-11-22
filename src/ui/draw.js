@@ -1,6 +1,6 @@
-// ui.js — drawing helpers
+// canvas drawing helpers for the ROI overlay and the signal trace.
 
-const ROI_COLORS = ["#4caf50", "#ff9800", "#2196f3"]; // green, orange, blue
+const ROI_COLORS = ["#4caf50", "#ff9800", "#2196f3"];
 
 export function drawOverlay(octx, drawer, landmarks, rois) {
   drawer.drawLandmarks(landmarks, { radius: 1 });
@@ -30,7 +30,6 @@ export function drawPlot(ctx, W, H, y) {
   for (const v of y) { if (v < min) min = v; if (v > max) max = v; }
   const span = (max - min) || 1;
 
-  // Faint centre line
   ctx.strokeStyle = "rgba(255,255,255,0.06)";
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();

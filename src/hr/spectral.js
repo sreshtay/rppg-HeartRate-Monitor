@@ -1,45 +1,30 @@
-// dsp.js — rPPG BPM estimator
-//
-// KEY FIXES based on data analysis:
-//
-// 1. hp cutoff raised to 0.87 Hz (52 BPM)
-//    every single false-lock in the data was below 52 BPM (45–51 BPM range).
-//    raising high-pass cutoff eliminates them entirely at the filter stage
-//    before they can ever enter the history window. Minimum plausible resting
-//    HR is ~50 BPM so 52 BPM cutoff costs nothing in practice.
-//
-// 2. once 3 bad values are in the window (e.g. 46,46,46)
-//    the median is locked at 46 and takes 3+ extra seconds to flush out even
-//    after the FFT corrects. With 3-reading median: 1 bad + 2 good = median
-//    is the lower good value → recovers in 1-2 seconds instead of 3-4.
-//
-// 3. outlier clamp tightened from 20 to 15 BPM
-//    20 BPM was too permissive. readings 15-20 BPM below truth were slipping
-//    through and dragging the median down. 15 BPM still allows genuine fast HR
-//    changes while blocking most sub-harmonic false locks.
-//
-// 4. prior weight reduced to 0.25
-//    less sticky prior means the FFT peak has more influence on each reading which
-//    reduces the lag when HR genuinely changes.
+// rPPG BPM estimator. Band-passes the window to 0.87-3 Hz, picks
+// the FFT peak with a soft continuity prior and a harmonic guard, then
+// median-smooths a short history.
 
-const MAX_HISTORY = 3;    // was 5 — faster recovery from bad lock
+const MAX_HISTORY = 3;    // accepted readings kept for the median
 const SNR_THRESHOLD = 3.0;
 const PRIOR_SIGMA = 0.35;
-const PRIOR_WEIGHT = 0.25; // was 0.30 — less sticky, tracks changes faster
-const OUTLIER_BPM = 15;   // was 20 — tighter, blocks sub-harmonic drift
+const PRIOR_WEIGHT = 0.25; // continuity prior strength
+const OUTLIER_BPM = 15;   // max deviation from the last accepted reading
 
+export function estimateBpmFromWindow(x, fs) {
+  return estimateBpmDetailed(x, fs).bpm;
+}
 const bpmHistory = [];
 let rejectStreak = 0;
 let lastHz = null;
+let dspResetCount = 0;   // lets callers detect the internal 3-rejection reset
 
-export function estimateBpmFromWindow(x, fs) {
-  if (!x || x.length < 64 || !Number.isFinite(fs) || fs <= 0) return null;
+export function estimateBpmDetailed(x, fs) {
+  if (!x || x.length < 64 || !Number.isFinite(fs) || fs <= 0) {
+    return { bpm: null, snrOk: false };
+  }
 
   let y = x.slice();
   const mean = y.reduce((a, b) => a + b, 0) / y.length;
   y = y.map(v => v - mean);
 
-  // raised from 0.75 to 0.87 Hz cuts the 45-51 BPM false locks entirely
   const fHP = 0.87;
   const fLP = 3.0;
   y = biquadHighpass(y, fs, fHP);
@@ -51,15 +36,16 @@ export function estimateBpmFromWindow(x, fs) {
 
   const kMin = Math.max(1, Math.ceil(fHP * y.length / fs));
   const kMax = Math.min(mag.length - 2, Math.floor(fLP * y.length / fs));
-  if (kMax <= kMin) return null;
+  if (kMax <= kMin) return { bpm: null, snrOk: false, filtered: y };
 
-  // SNR gate
   const bandMag = mag.slice(kMin, kMax + 1);
   const noiseFloor = median(bandMag);
   const peakRaw = Math.max(...bandMag);
-  if (noiseFloor <= 0 || peakRaw / noiseFloor < SNR_THRESHOLD) return null;
+  const snr = noiseFloor > 0 ? peakRaw / noiseFloor : 0;
+  if (noiseFloor <= 0 || snr < SNR_THRESHOLD) {
+    return { bpm: null, snrOk: false, filtered: y, snr };
+  }
 
-  // Weighted peak search with soft continuity prior
   const weights = new Array(kMax - kMin + 1).fill(1.0);
   if (lastHz !== null) {
     const kPrior = lastHz * y.length / fs;
@@ -76,6 +62,12 @@ export function estimateBpmFromWindow(x, fs) {
     if (v > bestVal) { bestVal = v; bestK = k; }
   }
 
+  // prefer the sub-harmonic bin if the 2nd harmonic dominates.
+  const kHalf = Math.round(bestK / 2);
+  if (kHalf >= kMin && mag[kHalf] >= 0.6 * mag[bestK]) {
+    bestK = kHalf;
+  }
+
   // Parabolic interpolation for sub-bin accuracy
   let freqHz;
   if (bestK > 0 && bestK < mag.length - 1) {
@@ -88,30 +80,69 @@ export function estimateBpmFromWindow(x, fs) {
   }
 
   const rawBpm = freqHz * 60;
-  if (rawBpm < 52 || rawBpm > 180) return null;  // hard floor at 52 BPM
-
-  // Outlier clamp — reject if too far from last accepted reading
-  if (lastHz !== null) {
-  const priorBpm = lastHz * 60;
-  if (Math.abs(rawBpm - priorBpm) > OUTLIER_BPM) {
-    rejectStreak++;
-    if (rejectStreak >= 3) resetDsp();
-    return null;
+  if (rawBpm < 52 || rawBpm > 180) {
+    return { bpm: null, snrOk: false, filtered: y, rawBpm, snr };
   }
-}
-rejectStreak = 0;
+
+  // reject readings too far from the last accepted one
+  if (lastHz !== null) {
+    const priorBpm = lastHz * 60;
+    if (Math.abs(rawBpm - priorBpm) > OUTLIER_BPM) {
+      rejectStreak++;
+      if (rejectStreak >= 3) resetDsp();
+      return { bpm: null, snrOk: true, filtered: y, rawBpm, snr };
+    }
+  }
+  rejectStreak = 0;
 
   lastHz = freqHz;
   bpmHistory.push(rawBpm);
   if (bpmHistory.length > MAX_HISTORY) bpmHistory.shift();
 
-  return median(bpmHistory);
+  return { bpm: median(bpmHistory), snrOk: true, filtered: y, rawBpm, snr };
+}
+
+export function chromPeak(x, fs) {
+  if (!x || x.length < 64 || !Number.isFinite(fs) || fs <= 0) {
+    return { bpm: null, snr: 0 };
+  }
+  let y = x.slice();
+  const mean = y.reduce((a, b) => a + b, 0) / y.length;
+  y = y.map(v => v - mean);
+  y = biquadHighpass(y, fs, 0.87);
+  y = biquadLowpass(y, fs, 3.0);
+  const w = hann(y.length);
+  const mag = rfftMag(y.map((v, i) => v * w[i]));
+  const kMin = Math.max(1, Math.ceil(0.87 * y.length / fs));
+  const kMax = Math.min(mag.length - 2, Math.floor(3.0 * y.length / fs));
+  if (kMax <= kMin) return { bpm: null, snr: 0 };
+  const bandMag = mag.slice(kMin, kMax + 1);
+  const noiseFloor = median(bandMag);
+  const peakRaw = Math.max(...bandMag);
+  const snr = noiseFloor > 0 ? peakRaw / noiseFloor : 0;
+  let bestK = kMin;
+  for (let k = kMin; k <= kMax; k++) if (mag[k] > mag[bestK]) bestK = k;
+  let freqHz;
+  if (bestK > 0 && bestK < mag.length - 1) {
+    const alpha = mag[bestK - 1], beta = mag[bestK], gamma = mag[bestK + 1];
+    const denom = alpha - 2 * beta + gamma;
+    const delta = denom !== 0 ? 0.5 * (alpha - gamma) / denom : 0;
+    freqHz = ((bestK + Math.max(-0.5, Math.min(0.5, delta))) * fs) / y.length;
+  } else {
+    freqHz = (bestK * fs) / y.length;
+  }
+  return { bpm: freqHz * 60, snr };
 }
 
 export function resetDsp() {
   bpmHistory.length = 0;
   lastHz = null;
   rejectStreak = 0;
+  dspResetCount++;
+}
+
+export function getDspResetCount() {
+  return dspResetCount;
 }
 
 function biquadLowpass(x, fs, fc) {

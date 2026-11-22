@@ -1,0 +1,13 @@
+# Benchmark data & outputs
+testing/benchmark/data/
+testing/benchmark/rois/
+testing/benchmark/results/
+testing/benchmark/figures/
+
+.venv/
+venv/
+
+__pycache__/
+*.pyc
+
+.DS_Store
