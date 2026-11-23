@@ -2,12 +2,12 @@
 import {
   FaceLandmarker, FilesetResolver, DrawingUtils,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.12";
-import { getRois } from "./roi.js";
-import { getPosSignal } from "./green.js";
-import { RingBuffer } from "./buffer.js";
-import { estimateBpmFromWindow, resetDsp } from "./dsp.js";
-import { drawOverlay, drawPlot } from "./ui.js";
-import { BleHeartRate } from "./bluetooth.js";
+import { getRois } from "./face/roi.js";
+import { getPosSignal } from "./signal/pos.js";
+import { RingBuffer } from "./signal/buffer.js";
+import { estimateBpmFromWindow, resetDsp } from "./hr/spectral.js";
+import { drawOverlay, drawPlot } from "./ui/draw.js";
+import { BleHeartRate } from "./sources/ble.js";
 
 // ── DOM ───────────────────────────────────────────────────────────────────────
 const video = document.getElementById("video");
