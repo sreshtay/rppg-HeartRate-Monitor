@@ -1,5 +1,5 @@
-// rPPG demo entry point: camera + face landmarks, POS signal
-// extraction, BPM estimation, BLE heart-rate comparison, HRV readout.
+// Camera pipeline: face landmarks -> per-ROI RGB means -> POS signal
+// -> BPM (spectral, gated) + HRV (beat-based) + BLE comparison.
 import {
   FaceLandmarker, FilesetResolver, DrawingUtils,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.12";
@@ -11,7 +11,6 @@ import { drawBeatPlot } from "./ui/beats.js";
 import { BleHeartRate } from "./sources/ble.js";
 import { HrvTracker } from "./hrv/index.js";
 
-// ── DOM ───────────────────────────────────────────────────────────────────────
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
 const octx = overlay.getContext("2d");
@@ -23,6 +22,7 @@ const chart = document.getElementById("chart");
 const cctx = chart.getContext("2d");
 const statusEl = document.getElementById("status");
 const rppgValueEl = document.getElementById("rppg-value");
+const rppgDesc = document.getElementById("rppg-desc");
 const hrvValueEl = document.getElementById("hrv-value");
 const bleValueEl = document.getElementById("ble-value");
 const bleCard = document.getElementById("ble-card");
@@ -38,7 +38,6 @@ const btnCsv = document.getElementById("btn-csv");
 const frameCanvas = document.createElement("canvas");
 const fctx = frameCanvas.getContext("2d", { willReadFrequently: true });
 
-// ── State ─────────────────────────────────────────────────────────────────────
 let landmarker, drawer;
 const sigMethod = new URLSearchParams(location.search).get("method") === "ratio" ? "ratio" : "pos";
 const pos = new PosExtractor({ seconds: 10, fps: 30, method: sigMethod });
@@ -51,8 +50,8 @@ let lastBleBpm = null;
 let readingIndex = 0;
 const hrv = new HrvTracker();
 
-// CHROM: an independent stateless spectral peak on the same RGB
-// means. Agreement within CHROM_TOL_BPM colours the reading normal, disagreement red.
+// CHROM runs as an independent stateless peak on the same RGB means.
+// Disagreement beyond CHROM_TOL_BPM turns the reading red.
 const CHROM_TOL_BPM = 5;
 const CHROM_SNR_MIN = 1.5;
 function chromCheck(win, posBpm) {
@@ -64,18 +63,17 @@ function chromCheck(win, posBpm) {
   return Math.abs(c.bpm - posBpm) <= CHROM_TOL_BPM;
 }
 
-// Held values are display-only; never added to the history table or the chart.
+// Held values are display-only.
 const HOLD_KEEP = 10;
-const HOLD_MAX_S = 60;       // stop holding a BPM after this long with no valid reading
-const HOLD_HRV_MAX_S = 120;  // same for the HRV (RMSSD) readout
-const recentBpm = []; 
-let lastGoodHrv = null; 
+const HOLD_MAX_S = 60;
+const HOLD_HRV_MAX_S = 120;
+const recentBpm = [];
+let lastGoodHrv = null;
 
 const MIN_BUF_SECS = 9;
 let hasWarmedUp = false;
 let firstSampleTs = null;
 
-// ── BLE ───────────────────────────────────────────────────────────────────────
 const ble = new BleHeartRate(
   (bpm) => {
     lastBleBpm = bpm;
@@ -85,8 +83,8 @@ const ble = new BleHeartRate(
     btStatusEl.textContent = msg;
     bleCard.style.opacity = ble.connected ? "1" : "0.35";
     btnBt.innerHTML = ble.connected
-      ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg> Disconnect`
-      : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg> Connect HR Monitor`;
+      ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 6.5 17.5"/></svg> Disconnect`
+      : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 6.5 17.5"/></svg> Connect HR Monitor`;
     btnBt.classList.toggle("connected", ble.connected);
   }
 );
@@ -103,8 +101,6 @@ btnBt.addEventListener("click", async () => {
   }
 });
 
-// ── Chart ─────────────────────────────────────────────────────────────────────
-// Holds all session data; the visible window scrolls over the last 120 seconds.
 const CHART_VIEW_S = 120;
 const allChartData = []; // { t, rppg, ble }
 
@@ -150,7 +146,6 @@ function drawChart() {
     cctx.fillText(bpm, 32, y + 4);
   }
 
-  // X axis time labels
   cctx.fillStyle = "rgba(255,255,255,0.25)";
   cctx.textAlign = "center";
   cctx.font = "9px system-ui";
@@ -159,7 +154,6 @@ function drawChart() {
     cctx.fillText(`${s}s`, x, H - 4);
   }
 
-  // Draw a series using only points within the visible window
   function series(key, color) {
     cctx.strokeStyle = color;
     cctx.lineWidth = 2;
@@ -167,14 +161,13 @@ function drawChart() {
     cctx.beginPath();
     let pen = false;
     for (const d of allChartData) {
-      if (d.t < tMin - 1) continue; // 1s buffer for smooth entry
+      if (d.t < tMin - 1) continue;
       if (d[key] == null) { pen = false; continue; }
       const x = toX(d.t), y = toY(d[key]);
       if (!pen) { cctx.moveTo(x, y); pen = true; } else cctx.lineTo(x, y);
     }
     cctx.stroke();
 
-    // Dot + value label at the latest point
     const last = [...allChartData].reverse().find(d => d[key] != null);
     if (last && last.t >= tMin) {
       cctx.beginPath();
@@ -192,7 +185,6 @@ function drawChart() {
   if (allChartData.some(d => d.ble != null)) series("ble", "#4cda7e");
 }
 
-// Save chart as PNG
 btnSavePng.addEventListener("click", () => {
   const offscreen = document.createElement("canvas");
   offscreen.width = chart.width;
@@ -208,7 +200,6 @@ btnSavePng.addEventListener("click", () => {
   a.click();
 });
 
-// ── History table ─────────────────────────────────────────────────────────────
 function addHistoryRow(rppg, bleBpm) {
   readingIndex++;
   if (emptyRow?.parentNode) emptyRow.parentNode.removeChild(emptyRow);
@@ -253,6 +244,7 @@ btnClear.addEventListener("click", () => {
   hrvValueEl.textContent = "—";
   rppgValueEl.style.opacity = "1";
   hrvValueEl.style.opacity = "1";
+  rppgDesc.textContent = "Awaiting measurement";
   recentBpm.length = 0;
   lastGoodHrv = null;
   hrv.reset();
@@ -261,8 +253,7 @@ btnClear.addEventListener("click", () => {
   resetDsp();
 });
 
-// ── Record RGB CSV ────────────────────────────────────────────────────────────
-// Raw per-ROI RGB means (last ~10 s buffer), then the accepted beats (beat_t_s, ibi_ms).
+// CSV: raw per-ROI RGB means (last ~10 s buffer), then accepted beats.
 btnCsv?.addEventListener("click", () => {
   const stamp = new Date().toISOString().slice(0, 19).replace(/:/g, "-");
   const beatRows = hrv.beats.map(b => `${b.t.toFixed(3)},${b.ibi == null ? "" : b.ibi.toFixed(1)}`);
@@ -344,12 +335,10 @@ async function init() {
   }
 }
 
-// ── Main loop ─────────────────────────────────────────────────────────────────
 function loop(ts) {
   try {
     loopBody(ts);
   } catch (e) {
-    // Keep looping and show the error
     console.error(e);
     statusEl.textContent = "error: " + e.message + " (recovered, still recording)";
   }
@@ -365,24 +354,26 @@ function loopBody(ts) {
     const rois = getRois(lms, overlay.width, overlay.height);
 
     fctx.drawImage(video, 0, 0, frameCanvas.width, frameCanvas.height);
-    pos.push(fctx, rois, ts);   // stores each ROI's mean R,G,B
+    pos.push(fctx, rois, ts);
     if (firstSampleTs === null) firstSampleTs = ts;
 
     drawOverlay(octx, drawer, lms, rois);
     drawPlot(pctx, plot.width, plot.height, pos.values().y);
 
-    // BPM update every second
+    // BPM + HRV once per second.
     if ((ts - lastBpmUpdateTs) > 1000) {
       lastBpmUpdateTs = ts;
 
-      const win = pos.values(0);   // 0 = force a fresh computation
+      const win = pos.values(0);
       const { bpm, snrOk, filtered, rawBpm } = estimateBpmDetailed(win.y, 1 / win.dt);
       const elapsed = firstSampleTs !== null ? (ts - firstSampleTs) / 1000 : 0;
       if (elapsed >= MIN_BUF_SECS) hasWarmedUp = true;
 
       if (!hasWarmedUp) {
         const rem = Math.ceil(MIN_BUF_SECS - elapsed);
-        rppgValueEl.textContent = `calibrating… (${rem}s)`;
+        rppgValueEl.textContent = "—";
+        rppgValueEl.style.color = "";
+        rppgDesc.textContent = `Calibrating… ${rem}s — hold still`;
         statusEl.textContent = `status: calibrating… (${rem}s)`;
       } else {
         const nowS = ts / 1000;
@@ -394,15 +385,16 @@ function loopBody(ts) {
           rppgValueEl.textContent = bpm.toFixed(0);
           rppgValueEl.style.opacity = "1";
           rppgValueEl.style.color = cross === false ? "#e5484d" : "";
+          rppgDesc.textContent = "Live measurement";
           statusEl.textContent = "status: running" + sigInfo();
           addHistoryRow(bpm, lastBleBpm);
           pushChartPoint(bpm, lastBleBpm);
         } else {
-          // No good signal: show the median of recent valid readings
           const held = heldBpm(nowS);
           rppgValueEl.textContent = held != null ? held.toFixed(0) : "—";
           rppgValueEl.style.color = held != null ? "#8a8a8a" : "";
           rppgValueEl.style.opacity = held != null ? "0.5" : "1";
+          rppgDesc.textContent = held != null ? "Weak signal — showing recent median" : "Searching for pulse…";
           statusEl.textContent = (held != null
             ? "status: no good signal — showing median of recent readings"
             : "status: searching for pulse…") + sigInfo();
